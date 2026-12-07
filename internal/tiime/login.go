@@ -238,8 +238,11 @@ func (f *loginFlow) advance(
 		choices := actionChoices(page.body)
 		methods := methodChoices(choices)
 
-		if codeInput.MatchString(page.body) {
-			current := challengeMethod(page.url)
+		hasCode := codeInput.MatchString(page.body)
+		current := challengeMethod(page.url)
+		isPush := !hasCode && (current == "push" || current == "guardian" || (current != "" && len(methods) == 0))
+
+		if hasCode || isPush {
 			canSwitch := slices.ContainsFunc(choices, func(c choice) bool { return c.value == "pick-authenticator" })
 			if current != f.method && canSwitch && !f.switched {
 				f.switched = true
@@ -276,7 +279,8 @@ func (f *loginFlow) advance(
 	return "", nil, errors.New("tiime login did not complete: too many steps")
 }
 
-// submitCode posts the verification code on the current challenge page.
+// submitCode posts the verification code (or push confirmation) on the current
+// challenge page.
 func (f *loginFlow) submitCode(
 	ctx context.Context,
 	code string,
@@ -287,13 +291,41 @@ func (f *loginFlow) submitCode(
 	}
 
 	fields := url.Values{
-		"state":  {state},
-		"code":   {strings.TrimSpace(code)},
-		"action": {"default"},
+		"state": {state},
+	}
+	if codeInput.MatchString(f.page.body) {
+		fields.Set("code", strings.TrimSpace(code))
+		fields.Set("action", "default")
+	} else {
+		fields.Set("action", pushSubmitAction(actionChoices(f.page.body)))
+	}
+	if m := rememberTag.FindStringSubmatch(f.page.body); m != nil {
+		val := "true"
+		if vm := valueAttr.FindStringSubmatch(m[0]); vm != nil {
+			val = html.UnescapeString(vm[1])
+		}
+		fields.Set(m[1], val)
 	}
 	f.page, err = f.postForm(ctx, f.page.url, fields)
 
 	return err
+}
+
+func pushSubmitAction(
+	choices []choice,
+) string {
+	for _, c := range choices {
+		if c.value == "default" {
+			return c.value
+		}
+	}
+	for _, c := range choices {
+		if c.value != "" && c.value != "pick-authenticator" && !strings.Contains(c.value, "resend") && !strings.Contains(c.value, "::") {
+			return c.value
+		}
+	}
+
+	return "default"
 }
 
 // authenticate checks the credentials and returns a one time login ticket.
@@ -378,6 +410,8 @@ func (f *loginFlow) authorizeURL(
 var (
 	stateInput   = regexp.MustCompile(`name="state"[^>]*value="([^"]+)"|value="([^"]+)"[^>]*name="state"`)
 	codeInput    = regexp.MustCompile(`<input[^>]+name="code"`)
+	rememberTag  = regexp.MustCompile(`<input[^>]+name="(rememberBrowser|rememberDevice)"[^>]*>`)
+	valueAttr    = regexp.MustCompile(`value="([^"]+)"`)
 	actionButton = regexp.MustCompile(`(?s)<button[^>]*name="action"[^>]*value="([^"]+)"[^>]*>(.*?)</button>`)
 	challengeURL = regexp.MustCompile(`/u/mfa-([a-z-]+?)-challenge`)
 	scriptOrTag  = regexp.MustCompile(`(?s)<(script|style)[^>]*>.*?</(script|style)>|<[^>]+>`)

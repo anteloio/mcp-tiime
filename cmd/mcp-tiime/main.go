@@ -218,7 +218,11 @@ func login(
 	challenge, err := auth.StartLogin(ctx, method)
 	for err == nil && challenge != nil {
 		var code string
-		code, err = prompter.Prompt(ctx, challenge.Message+"\nVerification code")
+		if challenge.Method == "push" || challenge.Method == "guardian" {
+			_, err = prompter.Prompt(ctx, challenge.Message+"\nApprove the notification on your phone, then press Enter")
+		} else {
+			code, err = prompter.Prompt(ctx, challenge.Message+"\nVerification code")
+		}
 		if err != nil {
 			return err
 		}
